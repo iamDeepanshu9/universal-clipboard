@@ -175,7 +175,7 @@ final class ClipboardServer {
             }
             if message.type == "pair-ok", pairingRequested, localPairApproved {
                 trustedPeer = windows
-                macFingerprint = nil
+                self.macFingerprint = nil
                 pairingFingerprint = nil
                 pairingRequested = false
                 localPairApproved = false
