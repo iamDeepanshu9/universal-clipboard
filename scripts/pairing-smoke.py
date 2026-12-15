@@ -56,22 +56,27 @@ def wait_for(lines, expected):
 
 with tempfile.TemporaryDirectory() as temporary:
     root = pathlib.Path(temporary)
-    key, certificate = root / "client.key", root / "client.pem"
-    subprocess.run(
-        ["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-         "-subj", "/CN=Test-Windows", "-keyout", str(key), "-out", str(certificate)],
-        check=True, capture_output=True,
-    )
-    client_fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(certificate.read_text())).hexdigest()
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.minimum_version = ssl.TLSVersion.TLSv1_3
-    context.check_hostname = False
-    context.verify_mode = ssl.CERT_NONE
-    context.load_cert_chain(certificate, key)
+    def client_identity(name):
+        key, certificate = root / f"{name}.key", root / f"{name}.pem"
+        subprocess.run(
+            ["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+             "-subj", f"/CN={name}", "-keyout", str(key), "-out", str(certificate)],
+            check=True, capture_output=True,
+        )
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        context.load_cert_chain(certificate, key)
+        fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(certificate.read_text())).hexdigest()
+        return context, fingerprint
 
-    def connect(mac_fingerprint):
+    context, client_fingerprint = client_identity("Paired-Windows")
+    unpaired, _ = client_identity("Unpaired-Windows")
+
+    def connect(mac_fingerprint, tls=context):
         raw = socket.create_connection(("127.0.0.1", 47865), timeout=5)
-        connection = context.wrap_socket(raw, server_hostname="localhost")
+        connection = tls.wrap_socket(raw, server_hostname="localhost")
         actual = hashlib.sha256(connection.getpeercert(binary_form=True)).hexdigest()
         assert actual == mac_fingerprint
         return connection
@@ -98,16 +103,25 @@ with tempfile.TemporaryDirectory() as temporary:
             wait_for(lines, "CODE: " + " ".join(code[i:i + 4] for i in range(0, 20, 4)))
             send(connection, {"type": "pair-ok"})
             assert receive(connection)["type"] == "pair-saved"
-        wait_for(lines, "Waiting for Windows")
-        with connect(fingerprint) as connection:
-            send(connection, {"type": "hello", "version": 1})
-            assert receive(connection) == {"type": "hello", "version": 1}
             proposal = {"type": "proposal", "id": str(uuid.uuid4()), "text": "Hello\nWindows 👋"}
             send(connection, proposal)
             commit = receive(connection)
             assert commit["type"] == "commit" and commit["text"] == proposal["text"]
             assert commit["id"].lower() == proposal["id"]
-        print("Discovery, pairing code, pinned reconnect, and clipboard exchange passed")
+
+        wait_for(lines, "Connected to Windows")
+        wait_for(lines, "Waiting for Windows")
+        try:
+            with connect(fingerprint, unpaired) as connection:
+                send(connection, {"type": "hello", "version": 1})
+                raise AssertionError(f"Mac accepted an unpaired certificate: {receive(connection)}")
+        except (ssl.SSLError, ConnectionError):
+            pass
+        wait_for(lines, "Waiting for Windows")
+        with connect(fingerprint) as connection:
+            send(connection, {"type": "hello", "version": 1})
+            assert receive(connection) == {"type": "hello", "version": 1}
+        print("Discovery, pairing, clipboard exchange on the same connection, and pinned reconnect passed")
     finally:
         process.terminate()
         process.wait(timeout=5)

@@ -34,7 +34,7 @@ final class ClipboardApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             self.preferences.set(fingerprint, forKey: "peerFingerprint")
             self.preferences.set(false, forKey: "paused")
-            self.start()
+            self.pairingDeadline = nil
         }
         start()
         timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in

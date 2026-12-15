@@ -84,30 +84,33 @@ internal sealed class ClipboardApp : ApplicationContext
         WriteRemoteCopy();
     }
 
-    private async Task ConnectAsync()
+    private async Task ConnectAsync(Connection? pairedConnection = null)
     {
-        var current = new Connection();
+        var current = pairedConnection ?? new Connection();
         connection = current;
-        statusItem.Text = "Connecting to Mac…";
         try
         {
-            string host = settings.Host!;
-            string fingerprint = settings.Fingerprint!;
-            if (rediscover)
+            if (pairedConnection is null)
             {
-                rediscover = false;
-                var candidates = await Discovery.FindAsync();
+                statusItem.Text = "Connecting to Mac…";
+                string host = settings.Host!;
+                string fingerprint = settings.Fingerprint!;
+                if (rediscover)
+                {
+                    rediscover = false;
+                    var candidates = await Discovery.FindAsync();
+                    if (connection != current)
+                        return;
+                    host = candidates.FirstOrDefault(device => device.Fingerprint == fingerprint)?.Address ?? host;
+                }
+                await current.OpenAsync(host, fingerprint, identity);
                 if (connection != current)
                     return;
-                host = candidates.FirstOrDefault(device => device.Fingerprint == fingerprint)?.Address ?? host;
-            }
-            await current.OpenAsync(host, fingerprint, identity);
-            if (connection != current)
-                return;
-            if (host != settings.Host)
-            {
-                settings.Host = host;
-                SaveSettings();
+                if (host != settings.Host)
+                {
+                    settings.Host = host;
+                    SaveSettings();
+                }
             }
             lastChange = GetClipboardSequenceNumber();
             online = true;
@@ -258,7 +261,8 @@ internal sealed class ClipboardApp : ApplicationContext
         pauseItem.Enabled = settings.Host is not null;
         pauseItem.Text = settings.Paused ? "Resume Sync" : "Pause Sync";
         forgetItem.Enabled = settings.Host is not null;
-        statusItem.Text = settings.Host is null ? "Pair a Mac" : settings.Paused ? "Sync paused" : "Waiting for Mac";
+        if (!online)
+            statusItem.Text = settings.Host is null ? "Pair a Mac" : settings.Paused ? "Sync paused" : "Waiting for Mac";
     }
 
     private async Task PairNearbyAsync()
@@ -268,6 +272,7 @@ internal sealed class ClipboardApp : ApplicationContext
         pairing = true;
         Disconnect();
         statusItem.Text = "Looking for Macs…";
+        Connection? registration = null;
         try
         {
             var devices = await Discovery.FindAsync();
@@ -280,7 +285,7 @@ internal sealed class ClipboardApp : ApplicationContext
             Discovery.Device? device = ChooseMac(devices);
             if (device is null)
                 return;
-            using var registration = new Connection();
+            registration = new Connection();
             string fingerprint = await registration.StartPairingAsync(device.Address, identity);
             string code = Wire.PairingCode(fingerprint, DeviceIdentity.Fingerprint(identity));
             if (MessageBox.Show($"Compare every group with the code on your Mac. Choose Yes only if they are the same.\n\n{code}",
@@ -294,6 +299,8 @@ internal sealed class ClipboardApp : ApplicationContext
             settings.Paused = false;
             rediscover = false;
             SaveSettings();
+            _ = ConnectAsync(registration);
+            registration = null;
         }
         catch (Exception error) when (error is IOException or System.Net.Sockets.SocketException or
                                       System.Net.NetworkInformation.NetworkInformationException or AuthenticationException or
@@ -305,6 +312,7 @@ internal sealed class ClipboardApp : ApplicationContext
         }
         finally
         {
+            registration?.Dispose();
             pairing = false;
             retryAt = DateTime.MinValue;
             RefreshMenu();

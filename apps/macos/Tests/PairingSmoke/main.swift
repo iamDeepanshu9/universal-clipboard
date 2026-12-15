@@ -16,13 +16,6 @@ server.confirmPairing = { code in
     fflush(stdout)
     return true
 }
-server.pairingComplete = { fingerprint in
-    do {
-        try server.start(identity: identity, peer: fingerprint)
-    } catch {
-        fatalError("Could not restart with the Windows pin: \(error)")
-    }
-}
 server.received = { proposal in
     server.send(Message(type: "commit", id: proposal.id, text: proposal.text))
 }
