@@ -1,0 +1,37 @@
+name: Build and test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v5
+      - run: bash scripts/macos-test.sh
+      - run: bash scripts/macos-build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UniversalClipboard-macOS-arm64-dev
+          path: artifacts/UniversalClipboard-macOS-arm64-dev.zip
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet run --project apps/windows/ProtocolChecks -c Release
+      - run: dotnet publish apps/windows/UniversalClipboard -c Release -r win-x64 --self-contained true -o artifacts/windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UniversalClipboard-Windows-x64-dev
+          path: artifacts/windows/
+          if-no-files-found: error
