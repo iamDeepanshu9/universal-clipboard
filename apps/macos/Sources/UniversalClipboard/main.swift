@@ -3,6 +3,9 @@ import Darwin
 
 final class ClipboardApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let server = ClipboardServer()
+    private let discovery = DiscoveryResponder()
+    private var discoveryStarted = false
+    private var pairingDeadline: Date?
     private let clipboard = NSPasteboard.general
     private let preferences = UserDefaults.standard
     private let menu = NSMenu()
@@ -26,8 +29,16 @@ final class ClipboardApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.lastChange = self.clipboard.changeCount
         }
         server.received = { [weak self] in self?.apply($0) }
+        server.confirmPairing = { [weak self] code in self?.confirm(code) ?? false }
+        server.pairingComplete = { [weak self] fingerprint in
+            guard let self else { return }
+            self.preferences.set(fingerprint, forKey: "peerFingerprint")
+            self.preferences.set(false, forKey: "paused")
+            self.start()
+        }
         start()
         timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
+            if let self, let deadline = self.pairingDeadline, deadline <= Date() { self.start() }
             self?.pollClipboard()
             self?.server.tick()
         }
@@ -36,13 +47,19 @@ final class ClipboardApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         timer?.invalidate()
         server.stop()
+        discovery.stop()
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         let label = NSMenuItem(title: status, action: nil, keyEquivalent: "")
         menu.addItem(label)
-        add("Pairing Details…", #selector(pair))
+        if pairingDeadline == nil {
+            add("Pair a Windows PC…", #selector(startPairing))
+        } else {
+            add("Cancel Pairing", #selector(cancelPairing))
+        }
+        add("Manual Pairing Details…", #selector(pair))
         if peer != nil {
             add(paused ? "Resume Sync" : "Pause Sync", #selector(togglePause))
             add("Forget Windows Device…", #selector(forget))
@@ -58,16 +75,60 @@ final class ClipboardApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func start() {
+        pairingDeadline = nil
         server.stop()
+        if peer == nil, discoveryStarted {
+            discovery.stop()
+            discoveryStarted = false
+        }
         do {
             if identity == nil { identity = try DeviceIdentity.load() }
             guard let identity, let peer else { status = "Pair a Windows device"; return }
             guard !paused else { status = "Sync paused"; return }
+            enableDiscovery(identity)
             try server.start(identity: identity, peer: peer)
             status = "Starting listener…"
         } catch {
             status = error.localizedDescription
         }
+    }
+
+    private func enableDiscovery(_ identity: DeviceIdentity) {
+        guard !discoveryStarted else { return }
+        do {
+            try discovery.start(fingerprint: identity.fingerprint)
+            discoveryStarted = true
+        } catch {
+            // The manual address remains available if discovery is unavailable.
+        }
+    }
+
+    @objc private func startPairing() {
+        if identity == nil { start() }
+        guard let identity else { show(status); return }
+        do {
+            enableDiscovery(identity)
+            try server.start(identity: identity, peer: nil)
+            pairingDeadline = Date().addingTimeInterval(90)
+            status = "Ready to pair with Windows"
+        } catch {
+            start()
+            show("Couldn't start pairing. Try Manual Pairing Details.")
+        }
+    }
+
+    @objc private func cancelPairing() { start() }
+
+    private func confirm(_ code: String) -> Bool {
+        guard pairingDeadline != nil else { return false }
+        pairingDeadline = Date().addingTimeInterval(75)
+        let alert = NSAlert()
+        alert.messageText = code
+        alert.informativeText = "Compare every group with the code on your Windows PC. Choose Match only if they are the same."
+        alert.addButton(withTitle: "Match")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     @objc private func pair() {

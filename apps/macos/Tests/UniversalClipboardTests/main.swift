@@ -26,4 +26,6 @@ precondition(normalizedFingerprint(String(repeating: "A:", count: 32) + String(r
 precondition(normalizedFingerprint(String(repeating: "ｆ", count: 64)) == nil)
 precondition(!Message(type: "proposal", id: UUID(), text: "NUL\0").validText)
 precondition(!Message(type: "proposal", id: UUID(), text: String(repeating: "🍏", count: 65_537)).validText)
+precondition(pairingCode(mac: String(repeating: "a", count: 64), windows: String(repeating: "b", count: 64))
+             == "2299 3423 0AE5 54FC 904F")
 print("macOS protocol checks passed")

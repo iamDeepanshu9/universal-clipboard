@@ -13,7 +13,7 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v5
-      - run: bash scripts/macos-test.sh
+      - run: bash scripts/macos-test.sh --network
       - run: bash scripts/macos-build.sh
       - uses: actions/upload-artifact@v4
         with:

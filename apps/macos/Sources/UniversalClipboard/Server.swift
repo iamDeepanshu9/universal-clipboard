@@ -8,6 +8,13 @@ final class ClipboardServer {
     var connected: () -> Void = {}
     var received: (Message) -> Void = { _ in }
 
+    var confirmPairing: (String) -> Bool = { _ in false }
+    var pairingComplete: (String) -> Void = { _ in }
+
+    private var pairingFingerprint: String?
+    private var macFingerprint: String?
+    private var pairingRequested = false
+    private var localPairApproved = false
     private var listener: NWListener?
     private var client: NWConnection?
     private var handshakeComplete = false
@@ -16,8 +23,9 @@ final class ClipboardServer {
 
     var isReady: Bool { handshakeComplete }
 
-    func start(identity: DeviceIdentity, peer: String) throws {
+    func start(identity: DeviceIdentity, peer: String?) throws {
         stop()
+        macFingerprint = peer == nil ? identity.fingerprint : nil
         let tls = NWProtocolTLS.Options()
         let options = tls.securityProtocolOptions
         sec_protocol_options_set_min_tls_protocol_version(options, .TLSv13)
@@ -27,15 +35,19 @@ final class ClipboardServer {
         sec_protocol_options_set_verify_block(options, { _, trust, complete in
             let securityTrust = sec_trust_copy_ref(trust).takeRetainedValue()
             let chain = SecTrustCopyCertificateChain(securityTrust) as? [SecCertificate]
-            complete(chain?.first.map(DeviceIdentity.fingerprint(of:)) == peer)
+            guard let certificate = chain?.first else { complete(false); return }
+            // Pairing mode requires proof of possession here and human confirmation before persisting a pin.
+            complete(peer == nil || DeviceIdentity.fingerprint(of: certificate) == peer)
         }, .main)
 
-        let server = try NWListener(using: NWParameters(tls: tls, tcp: .init()), on: Self.port)
+        let parameters = NWParameters(tls: tls, tcp: .init())
+        parameters.allowLocalEndpointReuse = true
+        let server = try NWListener(using: parameters, on: Self.port)
         listener = server
         server.stateUpdateHandler = { [weak self, weak server] state in
             guard let self, let server, self.listener === server else { return }
             switch state {
-            case .ready: self.statusChanged("Waiting for Windows")
+            case .ready: self.statusChanged(peer == nil ? "Ready to pair with Windows" : "Waiting for Windows")
             case .failed: self.stop(); self.statusChanged("Can't listen on port 47865")
             default: break
             }
@@ -50,6 +62,7 @@ final class ClipboardServer {
     func stop() {
         listener?.cancel()
         listener = nil
+        macFingerprint = nil
         dropClient()
     }
 
@@ -57,14 +70,19 @@ final class ClipboardServer {
         let connection = client
         client = nil
         handshakeComplete = false
+        pairingRequested = false
+        localPairApproved = false
+        pairingFingerprint = nil
         connection?.cancel()
-        if listener != nil { statusChanged("Waiting for Windows") }
+        if listener != nil {
+            statusChanged(macFingerprint == nil ? "Waiting for Windows" : "Ready to pair with Windows")
+        }
     }
 
     func tick() {
         guard client != nil else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        if now - lastTraffic > 15 { dropClient(); return }
+        if now - lastTraffic > (pairingRequested ? 75 : 15) { dropClient(); return }
         if handshakeComplete, now - lastPing >= 5 {
             lastPing = now
             send(Message(type: "ping"))
@@ -87,7 +105,20 @@ final class ClipboardServer {
         connection.stateUpdateHandler = { [weak self, weak connection] state in
             guard let self, let connection, self.client === connection else { return }
             switch state {
-            case .ready: self.readHeader(connection)
+            case .ready:
+                if self.macFingerprint != nil {
+                    guard let metadata = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata else {
+                        self.dropClient()
+                        return
+                    }
+                    _ = sec_protocol_metadata_access_peer_certificate_chain(metadata.securityProtocolMetadata) { certificate in
+                        if self.pairingFingerprint == nil {
+                            self.pairingFingerprint = DeviceIdentity.fingerprint(of: sec_certificate_copy_ref(certificate).takeRetainedValue())
+                        }
+                    }
+                    guard self.pairingFingerprint != nil else { self.dropClient(); return }
+                }
+                self.readHeader(connection)
             case .failed, .cancelled: self.dropClient()
             default: break
             }
@@ -115,6 +146,39 @@ final class ClipboardServer {
     }
 
     private func handle(_ message: Message) -> Bool {
+        if let macFingerprint {
+            guard let windows = pairingFingerprint, let connection = client else { return false }
+            if message.type == "pair", message.version == 1, !pairingRequested {
+                pairingRequested = true
+                lastTraffic = ProcessInfo.processInfo.systemUptime
+                let code = pairingCode(mac: macFingerprint, windows: windows)
+                // Return to the read path before presenting the confirmation dialog.
+                DispatchQueue.main.async { [weak self, weak connection] in
+                    guard let self, let connection, self.client === connection else { return }
+                    if self.confirmPairing(code) {
+                        guard self.client === connection else { return }
+                        self.localPairApproved = true
+                        self.send(Message(type: "pair-ok"))
+                        self.statusChanged("Waiting for Windows confirmation")
+                    } else if self.client === connection {
+                        self.dropClient()
+                    }
+                }
+                return true
+            }
+            if message.type == "pair-ok", pairingRequested, localPairApproved {
+                localPairApproved = false
+                // The client has approved the code too. Deliver the acknowledgement before
+                // restarting the listener with the new certificate pin.
+                guard let data = try? Message(type: "pair-saved").encoded() else { return false }
+                connection.send(content: data, completion: .contentProcessed { [weak self, weak connection] _ in
+                    guard let self, let connection, self.client === connection else { return }
+                    self.pairingComplete(windows)
+                })
+                return true
+            }
+            return false
+        }
         if !handshakeComplete {
             guard message.type == "hello", message.version == 1 else { return false }
             connected()

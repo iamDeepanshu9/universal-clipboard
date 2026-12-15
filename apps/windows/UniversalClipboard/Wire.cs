@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace UniversalClipboard;
@@ -38,6 +39,13 @@ internal static class Wire
         BinaryPrimitives.WriteInt32BigEndian(frame, body.Length);
         body.CopyTo(frame, 4);
         return frame;
+    }
+
+    internal static string PairingCode(string mac, string windows)
+    {
+        byte[] data = Encoding.UTF8.GetBytes($"UniversalClipboard Pair v1:{mac}:{windows}");
+        string hex = Convert.ToHexString(SHA256.HashData(data).AsSpan(0, 10));
+        return string.Join(" ", Enumerable.Range(0, 5).Select(index => hex.Substring(index * 4, 4)));
     }
 
     internal static string? Fingerprint(string input)

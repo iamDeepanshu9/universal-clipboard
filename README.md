@@ -17,17 +17,20 @@ If Releases is empty, a signed release has yet to be published. See [development
 
 ## Pair and use
 
-1. Put the Mac and PC on a local network that allows devices to reach each other. Open Universal Clipboard on both.
-2. On the Mac, click **Clipboard** in the menu bar and select **Pairing Details**. On Windows, right-click the app icon in the system tray and select **Pairing Details**. Check the hidden-icons menu if needed.
-3. Enter the Mac's local IPv4 address and the Mac fingerprint shown on its own screen into the Windows dialog. Enter the Windows fingerprint shown on the PC into the Mac dialog. Compare the full fingerprints with the screens of the devices you intend to pair, then save on both. If your Mac lists several addresses, use the IPv4 address for its active Wi-Fi or Ethernet connection.
-4. When connected, copy a line of text on the Mac and paste it on Windows with **Ctrl+V**. Copy a different line on Windows and paste it on the Mac with **⌘V**. Allow clipboard access if macOS prompts.
+1. Put both computers on the same local network and open Universal Clipboard on both.
+2. On the Mac, click **Clipboard → Pair a Windows PC** in the menu bar. Allow local network access if macOS asks.
+3. On Windows, use **Find a Mac** from the app's system-tray menu and select your Mac.
+4. Compare the five groups of the code on both screens. Click **Match** on the Mac and **Yes** on Windows only when every group matches. The apps remember the connection.
+5. Copy a line of text on the Mac and paste it on Windows with **Ctrl+V**. Then copy on Windows and paste on the Mac with **⌘V**. Allow clipboard access if macOS asks.
 
+If the Mac doesn't appear, use **Manual Pairing Details** on both devices. Enter the Mac's local IPv4 address on Windows and enter each device's displayed fingerprint on the other.
 Use **Pause Sync** before copying text you want to keep local. Copies made while disconnected or paused stay local. Sync resumes with the next new copy after reconnect. **Forget** removes the saved peer on that machine. To unpair fully, use it on both devices.
 
 ## Troubleshooting
 
 | Symptom | What to check |
 | --- | --- |
+| Find a Mac shows nothing | Enable **Pair a Windows PC** on the Mac, allow Local Network access, and make sure both devices are on the same LAN. Discovery uses UDP port **47866**. If broadcasts are filtered, use **Manual Pairing Details**. |
 | Windows says the Mac is unavailable | Check the Mac's current IPv4 address, that the Mac app is running and unpaused, and that the network and firewall allow Windows to reach TCP port **47865** on the Mac. On Windows, try `Test-NetConnection <mac-ip> -Port 47865` in PowerShell. Guest Wi-Fi often isolates devices. |
 | Pairing fails | Check both fingerprints against the other device's screen. If an identity was replaced, forget the old peer on both devices and pair again. |
 | Text copied on the Mac stays there | Check the app's clipboard access in macOS System Settings and allow access if prompted. Try ordinary text from TextEdit. |

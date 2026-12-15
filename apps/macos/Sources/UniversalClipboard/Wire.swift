@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 struct Message: Codable, Equatable {
@@ -42,4 +43,11 @@ func normalizedFingerprint(_ value: String) -> String? {
         return nil
     }
     return hex
+}
+
+func pairingCode(mac: String, windows: String) -> String {
+    let data = Data("UniversalClipboard Pair v1:\(mac):\(windows)".utf8)
+    let hex = Array(SHA256.hash(data: data).prefix(10).map { String(format: "%02X", $0) })
+    return stride(from: 0, to: hex.count, by: 2)
+        .map { hex[$0] + hex[$0 + 1] }.joined(separator: " ")
 }

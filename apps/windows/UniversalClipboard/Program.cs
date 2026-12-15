@@ -40,6 +40,8 @@ internal sealed class ClipboardApp : ApplicationContext
     private Task? writer;
     private Connection? connection;
     private bool online;
+    private bool pairing;
+    private bool rediscover;
     private uint lastChange;
     private Guid? pendingCopy;
     private Message? incoming;
@@ -51,7 +53,8 @@ internal sealed class ClipboardApp : ApplicationContext
         lastChange = GetClipboardSequenceNumber();
         var menu = new ContextMenuStrip();
         menu.Items.Add(statusItem);
-        menu.Items.Add("Pairing Details…", null, (_, _) => Pair());
+        menu.Items.Add("Find a Mac…", null, async (_, _) => await PairNearbyAsync());
+        menu.Items.Add("Manual Pairing Details…", null, (_, _) => Pair());
         pauseItem = (ToolStripMenuItem)menu.Items.Add("Pause Sync", null, (_, _) => TogglePause());
         forgetItem = (ToolStripMenuItem)menu.Items.Add("Forget Mac…", null, (_, _) => Forget());
         menu.Items.Add(new ToolStripSeparator());
@@ -63,7 +66,7 @@ internal sealed class ClipboardApp : ApplicationContext
             ContextMenuStrip = menu,
             Visible = true
         };
-        tray.DoubleClick += (_, _) => Pair();
+        tray.DoubleClick += async (_, _) => await PairNearbyAsync();
         timer.Tick += (_, _) => Tick();
         RefreshMenu();
         timer.Start();
@@ -71,7 +74,7 @@ internal sealed class ClipboardApp : ApplicationContext
 
     private void Tick()
     {
-        if (connection is null && settings.Host is not null && settings.Fingerprint is not null &&
+        if (!pairing && connection is null && settings.Host is not null && settings.Fingerprint is not null &&
             !settings.Paused && DateTime.UtcNow >= retryAt)
             _ = ConnectAsync();
 
@@ -88,9 +91,24 @@ internal sealed class ClipboardApp : ApplicationContext
         statusItem.Text = "Connecting to Mac…";
         try
         {
-            await current.OpenAsync(settings.Host!, settings.Fingerprint!, identity);
+            string host = settings.Host!;
+            string fingerprint = settings.Fingerprint!;
+            if (rediscover)
+            {
+                rediscover = false;
+                var candidates = await Discovery.FindAsync();
+                if (connection != current)
+                    return;
+                host = candidates.FirstOrDefault(device => device.Fingerprint == fingerprint)?.Address ?? host;
+            }
+            await current.OpenAsync(host, fingerprint, identity);
             if (connection != current)
                 return;
+            if (host != settings.Host)
+            {
+                settings.Host = host;
+                SaveSettings();
+            }
             lastChange = GetClipboardSequenceNumber();
             online = true;
             statusItem.Text = "Connected to Mac";
@@ -131,6 +149,7 @@ internal sealed class ClipboardApp : ApplicationContext
                     ? "Pairing failed. Check both fingerprints."
                     : "Mac unavailable. Retrying…";
                 retryAt = DateTime.UtcNow.AddSeconds(3);
+                rediscover = true;
             }
         }
     }
@@ -240,6 +259,77 @@ internal sealed class ClipboardApp : ApplicationContext
         pauseItem.Text = settings.Paused ? "Resume Sync" : "Pause Sync";
         forgetItem.Enabled = settings.Host is not null;
         statusItem.Text = settings.Host is null ? "Pair a Mac" : settings.Paused ? "Sync paused" : "Waiting for Mac";
+    }
+
+    private async Task PairNearbyAsync()
+    {
+        if (pairing)
+            return;
+        pairing = true;
+        Disconnect();
+        statusItem.Text = "Looking for Macs…";
+        try
+        {
+            var devices = await Discovery.FindAsync();
+            if (devices.Count == 0)
+            {
+                MessageBox.Show("Open Pair a Windows PC on the Mac and check that both computers are on the same network. You can also use Manual Pairing Details.",
+                    "No Macs found");
+                return;
+            }
+            Discovery.Device? device = ChooseMac(devices);
+            if (device is null)
+                return;
+            using var registration = new Connection();
+            string fingerprint = await registration.StartPairingAsync(device.Address, identity);
+            string code = Wire.PairingCode(fingerprint, DeviceIdentity.Fingerprint(identity));
+            if (MessageBox.Show($"Compare every group with the code on your Mac. Choose Yes only if they are the same.\n\n{code}",
+                    "Confirm Mac pairing", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                    MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                return;
+            statusItem.Text = "Confirm the code on your Mac";
+            await registration.FinishPairingAsync();
+            settings.Host = device.Address;
+            settings.Fingerprint = fingerprint;
+            settings.Paused = false;
+            rediscover = false;
+            SaveSettings();
+        }
+        catch (Exception error) when (error is IOException or System.Net.Sockets.SocketException or
+                                      System.Net.NetworkInformation.NetworkInformationException or AuthenticationException or
+                                      OperationCanceledException or ObjectDisposedException or
+                                      System.Text.Json.JsonException or InvalidDataException)
+        {
+            MessageBox.Show("Pairing did not finish. Open Pair a Windows PC on the Mac and try again.",
+                "Could not pair");
+        }
+        finally
+        {
+            pairing = false;
+            retryAt = DateTime.MinValue;
+            RefreshMenu();
+        }
+    }
+
+    private static Discovery.Device? ChooseMac(IReadOnlyList<Discovery.Device> devices)
+    {
+        using var dialog = new Form
+        {
+            Text = "Choose a Mac",
+            StartPosition = FormStartPosition.CenterScreen,
+            ClientSize = new Size(400, 200),
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MinimizeBox = false,
+            MaximizeBox = false
+        };
+        var list = new ListBox { Dock = DockStyle.Fill };
+        list.Items.AddRange(devices.Cast<object>().ToArray());
+        list.SelectedIndex = 0;
+        var connect = new Button { Text = "Pair", Dock = DockStyle.Bottom, DialogResult = DialogResult.OK };
+        dialog.Controls.Add(list);
+        dialog.Controls.Add(connect);
+        dialog.AcceptButton = connect;
+        return dialog.ShowDialog() == DialogResult.OK ? list.SelectedItem as Discovery.Device : null;
     }
 
     private void Pair()

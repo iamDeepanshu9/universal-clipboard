@@ -29,4 +29,6 @@ Require(Wire.Fingerprint(string.Concat(Enumerable.Repeat("A:", 64))) == new stri
 Require(Wire.Fingerprint(new string('ｆ', 64)) is null, "Fingerprint must be ASCII");
 Require(!new Message("proposal", Guid.NewGuid(), "NUL\0").ValidText, "Accepted NUL in text");
 Require(!new Message("proposal", Guid.NewGuid(), new string('x', 262_145)).ValidText, "Accepted oversized text");
+Require(Wire.PairingCode(new string('a', 64), new string('b', 64)) == "2299 3423 0AE5 54FC 904F",
+    "Pairing code should match the Mac implementation");
 Console.WriteLine("Windows protocol checks passed");

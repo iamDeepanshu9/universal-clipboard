@@ -16,6 +16,8 @@
     <string>0.1.0</string>
     <key>LSMinimumSystemVersion</key>
     <string>26.0</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Find and pair your Windows PC on your local network.</string>
     <key>LSUIElement</key>
     <true/>
 </dict>
